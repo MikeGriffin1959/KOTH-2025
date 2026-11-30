@@ -81,6 +81,9 @@ public class CommentaryService {
     @Autowired
     private helpers.SqlConnectorDossierTable dossierTable; // M5 personality layer
 
+    @Autowired
+    private PoolOutcomeService poolOutcomeService; // has the pool been won, and how
+
     // ════════════════════════════════════════════════════════════
     // PUBLIC API
     // ════════════════════════════════════════════════════════════
@@ -267,12 +270,17 @@ public class CommentaryService {
         long aliveCount = standings.stream()
                 .filter(s -> ((Integer) s.get("remaining")) > 0)
                 .count();
-        boolean seasonFinale = week >= 22 || aliveCount <= 1;
+        // The finale is the week the pool was won (sole champion or split pot),
+        // or the Super Bowl week if it somehow goes the distance.
+        model.PoolOutcome poolOutcome = poolOutcomeService.compute(season);
+        boolean wonThisWeek = poolOutcome.isDecided() && poolOutcome.getDecidedWeek() == week;
+        boolean seasonFinale = week >= 22 || wonThisWeek;
 
         int snarkLevel = cfg.getSnarkLevel();
         String systemPrompt = buildSystemPrompt(snarkLevel, "RECAP");
         String userPrompt = poolContextBlock(season) + dossierBlock(season, null)
-                + buildRecapPrompt(season, week, outcomes, standings, aliveCount, seasonFinale);
+                + buildRecapPrompt(season, week, outcomes, standings, aliveCount, seasonFinale,
+                                   wonThisWeek ? poolOutcome : null);
 
         ClaudeResult result = callClaudeApi(systemPrompt, userPrompt);
         if (result == null || result.text == null || result.text.isEmpty()) {
@@ -519,8 +527,18 @@ public class CommentaryService {
         sb.append("You are the AI color commentator for KOTH, a private NFL \"King of the Hill\" survivor pool ");
         sb.append("run by Griff for a group of family and friends. Each week, every surviving player picks ONE ");
         sb.append("NFL team to win; if that team wins, the pick survives, and if it loses OR ties, the pick is ");
-        sb.append("eliminated. The last survivor(s) take the pot. You know the players and bring the room to life ");
+        sb.append("eliminated. You know the players and bring the room to life ");
         sb.append("with a running, snark-calibrated narrative.\n\n");
+
+        // How the pool is won — the commissioner's rules, stated once for every stream
+        sb.append("HOW THE POOL IS WON (there are exactly two ways):\n");
+        sb.append("A. SOLE CHAMPION: a player holds the only pick left standing — everyone else is out. ");
+        sb.append("They win the whole pot and the pool is over.\n");
+        sb.append("B. SPLIT POT: if every remaining player loses their final pick during the SAME week, those ");
+        sb.append("players split the pot equally. They are co-champions, not eliminated losers.\n");
+        sb.append("So a player who loses their last pick is not truly finished until the week ends: if everyone ");
+        sb.append("else still alive also goes down that week, they share the pot. Only call the pool won, name a ");
+        sb.append("champion, or announce a split when the data you are given says so explicitly.\n\n");
 
         // Snark calibration
         sb.append("SNARK LEVEL: ").append(snarkLevel).append("/10. Calibrate your voice on this scale:\n");
@@ -579,7 +597,8 @@ public class CommentaryService {
                 sb.append("FORMAT: Week Recap — look back at the week that just ended and set up the next one. ");
                 sb.append("Cover who survived, who lost picks, and any eliminations (sympathetically, per the rules). ");
                 sb.append("If the data marks this as the SEASON FINALE, this is the season-ending sendoff: crown the ");
-                sb.append("champion (or mourn the wipeout), recap the season arc in a line or two, and close the year out. ");
+                sb.append("champion (or celebrate the co-champions splitting the pot), name the prize money exactly as ");
+                sb.append("given, recap the season arc in a line or two, and close the year out. ");
                 sb.append("4-6 sentences.\n\n");
                 break;
             case "TEST":
@@ -600,15 +619,26 @@ public class CommentaryService {
     private String buildRecapPrompt(int season, int week,
                                     List<java.util.Map<String, Object>> outcomes,
                                     List<java.util.Map<String, Object>> standings,
-                                    long aliveCount, boolean seasonFinale) {
+                                    long aliveCount, boolean seasonFinale,
+                                    model.PoolOutcome wonThisWeek) {
         StringBuilder sb = new StringBuilder();
         sb.append("Season ").append(season).append(", Week ").append(week)
           .append(" is complete. Write the Week ").append(week).append(" recap.\n");
         if (seasonFinale) {
             sb.append("THIS IS THE SEASON FINALE — ");
-            sb.append(aliveCount == 1 ? "exactly one survivor remains. Crown the champion.\n"
-                    : aliveCount == 0 ? "nobody survived. A full wipeout — mourn accordingly.\n"
-                    : "the Super Bowl week recap closes the season.\n");
+            if (wonThisWeek != null && wonThisWeek.isSole()) {
+                sb.append("THE POOL HAS BEEN WON. ").append(wonThisWeek.getWinnerNames())
+                  .append(" holds the only pick left standing and is the sole champion, taking the whole ")
+                  .append(wonThisWeek.getPotDisplay()).append(" pot. Crown the champion.\n");
+            } else if (wonThisWeek != null && wonThisWeek.isSplit()) {
+                sb.append("THE POOL ENDS IN A SPLIT POT. Every remaining player lost their final pick this week: ")
+                  .append(wonThisWeek.getWinnerNames()).append(". Under the pool rules they are CO-CHAMPIONS and split the ")
+                  .append(wonThisWeek.getPotDisplay()).append(" pot equally — ").append(wonThisWeek.getShareDisplay())
+                  .append(" each. This is a shared title, not a wipeout: celebrate them (the irony of winning by all ")
+                  .append("losing at once is fair game), and do NOT treat them as eliminated.\n");
+            } else {
+                sb.append("the Super Bowl week recap closes the season.\n");
+            }
         }
 
         sb.append("\n=== THIS WEEK'S PICKS & RESULTS ===\n");
@@ -638,11 +668,19 @@ public class CommentaryService {
         }
 
         sb.append("\n=== SEASON STANDINGS (after this week) ===\n");
+        java.util.Set<String> championUsernames = new java.util.HashSet<>();
+        if (wonThisWeek != null) {
+            for (model.PoolOutcome.Player p : wonThisWeek.getWinners()) championUsernames.add(p.getUsername());
+        }
         for (java.util.Map<String, Object> s : standings) {
             int remaining = (Integer) s.get("remaining");
+            boolean champion = championUsernames.contains((String) s.get("username"));
             sb.append(s.get("firstName")).append(" (").append(s.get("username")).append("): ")
               .append(remaining).append(" of ").append(s.get("initialPicks"))
-              .append(" picks left").append(remaining == 0 ? " — ELIMINATED" : "").append("\n");
+              .append(" picks left")
+              .append(champion ? (wonThisWeek.isSole() ? " — CHAMPION" : " — CO-CHAMPION (split pot)")
+                               : remaining == 0 ? " — ELIMINATED" : "")
+              .append("\n");
         }
         sb.append("\nSurvivors still alive: ").append(aliveCount).append("\n");
         sb.append("\nWrite the recap now.");
@@ -784,7 +822,18 @@ public class CommentaryService {
         sb.append("WHAT JUST HAPPENED:\n").append(event.getDescription()).append("\n\n");
         if (event.getType() == model.RaceEvent.EventType.ELIMINATION) {
             sb.append("Remember: ELIMINATION is sympathetic at every snark level. ");
-            sb.append("Warm sendoff, no mockery, no Woof.\n\n");
+            sb.append("Warm sendoff, no mockery, no Woof. If the data says they are NOT QUITE DEAD (a split pot is ");
+            sb.append("still possible this week), do not write a farewell: they are out of picks but now rooting ");
+            sb.append("for everyone else to lose — say exactly that.\n\n");
+        } else if (event.getType() == model.RaceEvent.EventType.POOL_WON) {
+            sb.append("POOL WON: this is the biggest moment of the season — the pool has a sole champion. Crown them ");
+            sb.append("by name, state the prize exactly as given, and make it feel like a title call. Celebratory at ");
+            sb.append("every snark level (snark may tease how they got here, never the win itself). 2-3 sentences.\n\n");
+        } else if (event.getType() == model.RaceEvent.EventType.POT_SPLIT) {
+            sb.append("POT SPLIT: the pool is over because every remaining player lost their final pick in the same ");
+            sb.append("week. They are CO-CHAMPIONS sharing the pot — name every one of them and state each share ");
+            sb.append("exactly as given. Celebrate the shared title; the irony that they won by all losing at once is ");
+            sb.append("fair game for humor, but this is a win, not an elimination — no eulogies. 2-3 sentences.\n\n");
         } else if (event.getType() == model.RaceEvent.EventType.PICK_LOST) {
             sb.append("PICK LOST: the game is final and their pick lost, but they are STILL IN the pool. ");
             sb.append("This is the resolution of the game — if the data mentions lives left, say so. ");
@@ -793,7 +842,10 @@ public class CommentaryService {
             sb.append("The game is final and their pick WON. If the data notes earlier live commentary sweated ");
             sb.append("this game, treat this as the exhale — close the loop on that drama.\n\n");
         }
-        sb.append("Write the ").append(event.getType().name()).append(" commentary now (1-2 sentences).");
+        boolean poolLevel = event.getType() == model.RaceEvent.EventType.POOL_WON
+                || event.getType() == model.RaceEvent.EventType.POT_SPLIT;
+        sb.append("Write the ").append(event.getType().name()).append(" commentary now (")
+          .append(poolLevel ? "2-3" : "1-2").append(" sentences).");
         return sb.toString();
     }
 

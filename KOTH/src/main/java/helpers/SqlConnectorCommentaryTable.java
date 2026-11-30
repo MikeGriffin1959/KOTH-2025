@@ -270,6 +270,76 @@ public class SqlConnectorCommentaryTable {
     }
 
     /**
+     * Every season player's picks with their result, for the pool-outcome replay
+     * (services.PoolOutcomeService). A player with no picks still gets one row
+     * (null week), so the whole field is always present. A tie is a loss — same
+     * SQL as getSeasonStandings. A pick whose game row is missing counts as
+     * settled (never "pending"), so it can't stall the outcome.
+     * Keys: idUser, username, firstName, lastName, initialPicks, week (nullable
+     *       Integer), isFinal (Boolean), isLoss (Boolean)
+     */
+    public List<java.util.Map<String, Object>> getSeasonPickResults(int season) {
+        List<java.util.Map<String, Object>> rows = new ArrayList<>();
+        String sql = "SELECT u.idUser, u.username, u.firstName, u.lastName, " +
+                     "COALESCE(u.initialPicks,0) AS initialPicks, p.week AS pickWeek, " +
+                     "CASE WHEN g.GameID IS NULL OR g.status IN ('STATUS_FINAL','Final','F/OT') " +
+                     "     THEN 1 ELSE 0 END AS isFinal, " +
+                     "CASE WHEN g.status IN ('STATUS_FINAL','Final','F/OT') AND ( " +
+                     "  (p.selectedTeam = g.homeTeamName AND g.homeScore <= g.awayScore) OR " +
+                     "  (p.selectedTeam = g.awayTeamName AND g.awayScore <= g.homeScore) " +
+                     ") THEN 1 ELSE 0 END AS isLoss " +
+                     "FROM KOTH.User u " +
+                     "LEFT JOIN KOTH.Picks p ON p.userId = u.idUser AND p.season = ? " +
+                     "LEFT JOIN KOTH.Game g ON g.GameID = p.gameId " +
+                     "WHERE u.picksSeason = ? " +
+                     "ORDER BY u.username, p.week";
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setInt(1, season);
+            ps.setInt(2, season);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    java.util.Map<String, Object> row = new java.util.HashMap<>();
+                    row.put("idUser", rs.getInt("idUser"));
+                    row.put("username", rs.getString("username"));
+                    row.put("firstName", rs.getString("firstName"));
+                    row.put("lastName", rs.getString("lastName"));
+                    row.put("initialPicks", rs.getInt("initialPicks"));
+                    int week = rs.getInt("pickWeek");
+                    row.put("week", rs.wasNull() ? null : week);
+                    row.put("isFinal", rs.getInt("isFinal") == 1);
+                    row.put("isLoss", rs.getInt("isLoss") == 1);
+                    rows.add(row);
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("SqlConnectorCommentaryTable.getSeasonPickResults - Error: " + e.getMessage());
+        }
+        return rows;
+    }
+
+    /** Weeks of the season whose games are ALL final (at least one game on the slate). */
+    public java.util.Set<Integer> getCompletedWeeks(int season) {
+        java.util.Set<Integer> weeks = new java.util.HashSet<>();
+        String sql = "SELECT week, COUNT(*) AS total, " +
+                     "SUM(CASE WHEN status IN ('STATUS_FINAL','Final','F/OT') THEN 1 ELSE 0 END) AS finals " +
+                     "FROM KOTH.Game WHERE season = ? GROUP BY week";
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setInt(1, season);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int total = rs.getInt("total");
+                    if (total > 0 && rs.getInt("finals") == total) weeks.add(rs.getInt("week"));
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("SqlConnectorCommentaryTable.getCompletedWeeks - Error: " + e.getMessage());
+        }
+        return weeks;
+    }
+
+    /**
      * Detector feed (M3): one row per pick for the week with live game state.
      * Reads the RAW game team-name columns (which picks.selectedTeam matches),
      * not the Teams-join short names.

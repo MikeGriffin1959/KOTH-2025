@@ -19,7 +19,9 @@ public class RaceEvent {
         ELIMINATION,       // a final loss/tie that ends a user's season — SYMPATHETIC, no Woof
         PICK_LOST,         // a final loss/tie that burns a life but the user is still alive — closure
         GAME_FINAL_WIN,    // clean win (high snark, or as closure after live drama on the game)
-        LAST_STAND         // multiple alive users, diverging picks, final game of the week
+        LAST_STAND,        // multiple alive users, diverging picks, final game of the week
+        POOL_WON,          // one player holds the only pick left standing — sole champion, whole pot
+        POT_SPLIT          // every remaining player lost their final pick the same week — they split the pot
     }
 
     private final EventType type;

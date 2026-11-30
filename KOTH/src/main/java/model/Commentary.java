@@ -78,6 +78,8 @@ public class Commentary {
         switch (eventType) {
             case "GAME_FINAL_WIN": return "Safe Win";
             case "PICK_LOST":      return "Pick Lost";
+            case "POOL_WON":       return "Champion";
+            case "POT_SPLIT":      return "Pot Split";
             default:
                 StringBuilder sb = new StringBuilder();
                 for (String w : eventType.toLowerCase().split("_")) {

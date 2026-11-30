@@ -31,6 +31,12 @@ public class EventDetector {
     @Autowired
     private SqlConnectorCommentaryTable commentaryTable;
 
+    @Autowired
+    private PoolOutcomeService poolOutcomeService;
+
+    /** gameId carried by pool-level events (POOL_WON / POT_SPLIT), which belong to no single game. */
+    public static final int POOL_EVENT_GAME_ID = 0;
+
     /**
      * Detect events for the week. snarkLevel gates GAME_FINAL_WIN (design:
      * "optional at high snark only").
@@ -144,6 +150,9 @@ public class EventDetector {
         // users have diverging picks riding on it.
         detectLastStand(season, week, picks, remainingByUsername, drafts);
 
+        // The pool itself: has it just been won, or could this week still end in a split?
+        applyPoolOutcome(season, week, drafts);
+
         List<RaceEvent> events = new ArrayList<>();
         for (EventDraft d : drafts.values()) {
             events.add(new RaceEvent(d.type, d.gameId, d.userIds, d.description.toString()));
@@ -188,6 +197,70 @@ public class EventDetector {
         EventDraft d = new EventDraft(RaceEvent.EventType.LAST_STAND, lastGameId, desc.toString());
         d.userIds.addAll(userIds);
         drafts.putIfAbsent(key, d);
+    }
+
+    /**
+     * Fold the pool outcome (services.PoolOutcomeService) into this week's events:
+     *
+     *  - Decided this week as a SPLIT: every remaining player lost their final pick
+     *    this week, so they are co-champions, not casualties. Emit POT_SPLIT and drop
+     *    any ELIMINATION not yet announced for them (a eulogy for someone who just
+     *    won a share would be wrong). Eliminations announced earlier in the week
+     *    stay as they were — they were hedged (below).
+     *  - Decided this week as SOLE: emit POOL_WON for the champion.
+     *  - Still undecided but a split is possible: an eliminated player is not
+     *    finished yet — if everyone still alive also goes down this week, they
+     *    share the pot. Say so in the ELIMINATION description.
+     */
+    private void applyPoolOutcome(int season, int week, Map<String, EventDraft> drafts) {
+        model.PoolOutcome outcome = poolOutcomeService.compute(season);
+
+        if (outcome.isDecided() && outcome.getDecidedWeek() == week) {
+            if (outcome.isSplit()) {
+                drafts.values().removeIf(d -> d.type == RaceEvent.EventType.ELIMINATION);
+            }
+            RaceEvent ev = poolOutcomeEvent(outcome);
+            EventDraft d = new EventDraft(ev.getType(), ev.getGameId(), ev.getDescription());
+            d.userIds.addAll(ev.getAffectedUserIds());
+            drafts.put(ev.getType() + ":" + ev.getGameId(), d); // last in order: the headline of the tick
+            return;
+        }
+
+        if (outcome.getType() == model.PoolOutcome.Type.UNDECIDED
+                && outcome.getActiveWeek() == week && outcome.isSplitStillPossible()) {
+            String stillAlive = model.PoolOutcome.joinNames(outcome.getAlive(), false);
+            for (EventDraft d : drafts.values()) {
+                if (d.type != RaceEvent.EventType.ELIMINATION) continue;
+                d.description.append(" BUT NOT QUITE DEAD: under the pool rules, if every player still alive (")
+                             .append(stillAlive)
+                             .append(") also loses their final pick this week, everyone who fell this week splits the pot. ")
+                             .append("Their only hope now is that the rest go down too.");
+            }
+        }
+    }
+
+    /**
+     * The "pool has been won" event for a decided outcome: POOL_WON (sole champion)
+     * or POT_SPLIT (co-champions). Null if the pool is not decided. Also used by the
+     * scheduler to announce the result outside a game window if the live pass missed it.
+     */
+    public RaceEvent poolOutcomeEvent(model.PoolOutcome outcome) {
+        if (outcome == null || !outcome.isDecided()) return null;
+        List<Integer> winnerIds = new ArrayList<>();
+        for (model.PoolOutcome.Player p : outcome.getWinners()) winnerIds.add(p.getUserId());
+        int week = outcome.getDecidedWeek();
+
+        if (outcome.isSplit()) {
+            String desc = "THE POOL IS OVER — POT SPLIT. Every remaining player lost their final pick in Week "
+                    + week + ": " + outcome.getWinnerNames() + ". Under the pool rules they are CO-CHAMPIONS and split the "
+                    + outcome.getPotDisplay() + " pot equally — " + outcome.getShareDisplay() + " each ("
+                    + outcome.getWinners().size() + " players).";
+            return new RaceEvent(RaceEvent.EventType.POT_SPLIT, POOL_EVENT_GAME_ID, winnerIds, desc);
+        }
+        String desc = "THE POOL IS OVER — WE HAVE A CHAMPION. " + outcome.getWinnerNames()
+                + " holds the only pick left standing after Week " + week + " and wins the whole "
+                + outcome.getPotDisplay() + " pot outright.";
+        return new RaceEvent(RaceEvent.EventType.POOL_WON, POOL_EVENT_GAME_ID, winnerIds, desc);
     }
 
     // ── helpers ─────────────────────────────────────────────────

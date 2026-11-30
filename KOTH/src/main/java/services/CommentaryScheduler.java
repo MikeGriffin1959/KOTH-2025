@@ -65,6 +65,9 @@ public class CommentaryScheduler {
     @Autowired
     private helpers.SqlConnectorElwayTable elwayTable;
 
+    @Autowired
+    private PoolOutcomeService poolOutcomeService;
+
     @org.springframework.beans.factory.annotation.Value("${app.base.url:}")
     private String appBaseUrl;
 
@@ -88,16 +91,29 @@ public class CommentaryScheduler {
                 return; // offseason / pre-week-1
             }
 
+            // Once the pool has been won (sole champion or split pot) in an earlier
+            // week, the season's story is over: no more live events, previews or
+            // reveals. The deciding week itself still plays out in full and gets
+            // its finale recap.
+            model.PoolOutcome outcome = poolOutcomeService.compute(season);
+            boolean poolOver = outcome.isDecided() && outcome.getDecidedWeek() < currentWeek;
+
             // M3: live events — refresh scores + detect during the game window.
             List<Map<String, Object>> gameStates = commentaryTable.getWeekGameStates(season, currentWeek);
-            if (isGameWindow(gameStates)) {
+            if (!poolOver && isGameWindow(gameStates)) {
                 refreshLiveScores();
                 runEventDetection(season, currentWeek, cfg, gameStates);
+                outcome = poolOutcomeService.compute(season); // scores just moved
             }
+
+            // Champion / split-pot announcement — normally fired by the live pass
+            // above the moment the deciding game goes final; this is the safety net
+            // (API hiccup, or the result settled outside a game window).
+            announcePoolOutcomeIfNeeded(season, currentWeek, cfg, outcome);
 
             // M4: Weekly Preview — once, on the configured preview day (>= 9am ET),
             // while the week still has unplayed games.
-            if (isPreviewTime(cfg) && !gameStates.isEmpty()
+            if (!poolOver && isPreviewTime(cfg) && !gameStates.isEmpty()
                     && !gameTable.isWeekComplete(season, currentWeek)
                     && !commentaryTable.hasCommentary(season, currentWeek, "PREVIEW")) {
                 System.out.println("CommentaryScheduler.tick - preview day, generating weekly preview");
@@ -105,7 +121,7 @@ public class CommentaryScheduler {
             }
 
             // M4: Kickoff Reveal — per kickoff window, only when picks are masked.
-            if (cfg.isMaskPicks()) {
+            if (!poolOver && cfg.isMaskPicks()) {
                 runKickoffReveals(season, currentWeek, cfg, gameStates);
             }
 
@@ -113,6 +129,9 @@ public class CommentaryScheduler {
             // Also look at the previous week so a recap is never missed if the
             // calculator rolls right after MNF (hasCommentary = idempotent).
             for (int week = Math.max(1, currentWeek - 1); week <= currentWeek; week++) {
+                if (outcome.isDecided() && week > outcome.getDecidedWeek()) {
+                    continue; // the finale recap was the last one
+                }
                 if (!gameTable.isWeekComplete(season, week)) {
                     continue;
                 }
@@ -151,6 +170,10 @@ public class CommentaryScheduler {
             if (!anyTwoMinuteDrill(gameStates)) {
                 return;
             }
+            model.PoolOutcome outcome = poolOutcomeService.compute(season);
+            if (outcome.isDecided() && outcome.getDecidedWeek() < week) {
+                return; // pool already won in an earlier week — nothing rides on these games
+            }
             System.out.println("CommentaryScheduler.tickLateDrama - two-minute drill in progress, tight check");
             refreshLiveScores();
             runEventDetection(season, week, prices.get(0), gameStates);
@@ -181,6 +204,9 @@ public class CommentaryScheduler {
             Instant now = Instant.now();
             if (!now.isBefore(firstKickoff)) {
                 return; // week already underway — reminder windows are closed
+            }
+            if (poolOutcomeService.compute(season).isDecided()) {
+                return; // the pool has been won — nobody needs to pick any more
             }
 
             java.time.ZoneId et = java.time.ZoneId.of("America/New_York");
@@ -294,6 +320,27 @@ public class CommentaryScheduler {
     private String kickoffLabel(Instant kickoff) {
         java.time.ZonedDateTime et = kickoff.atZone(java.time.ZoneId.of("America/New_York"));
         return et.format(java.time.format.DateTimeFormatter.ofPattern("EEEE h:mm a"));
+    }
+
+    /**
+     * Announce a decided pool (POOL_WON / POT_SPLIT) if it hasn't been yet. Deduped
+     * on the same key the live pass uses (deciding week, pool-level gameId, event
+     * type), so the two paths can never double-announce. Only for a result settled
+     * this week or last — an old result is never backfilled as breaking news.
+     */
+    private void announcePoolOutcomeIfNeeded(int season, int currentWeek, PicksPrice cfg, model.PoolOutcome outcome) {
+        if (outcome == null || !outcome.isDecided()) return;
+        if (outcome.getDecidedWeek() < currentWeek - 1) return;
+        RaceEvent ev = eventDetector.poolOutcomeEvent(outcome);
+        if (ev == null) return;
+        if (commentaryTable.findByDedupeKey(season, cfg.getKothSeason(), outcome.getDecidedWeek(),
+                ev.getGameId(), ev.getType().name())) {
+            return; // already announced
+        }
+        System.out.println("CommentaryScheduler - pool decided (" + outcome + "), announcing");
+        boolean generated = commentaryService.generateEventCommentary(season, outcome.getDecidedWeek(), ev);
+        System.out.println("CommentaryScheduler - event " + ev.getType() + " -> "
+                + (generated ? "generated" : "skipped/failed"));
     }
 
     // ── M3 internals ───────────────────────────────────────────

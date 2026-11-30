@@ -51,7 +51,10 @@ public class HomeServlet {
     @Autowired
     private SqlConnectorCommentaryTable sqlConnectorCommentaryTable;
 
-    //Testing Only//   
+    @Autowired
+    private services.PoolOutcomeService poolOutcomeService;
+
+    //Testing Only//
 
     @Autowired private services.EdgeOrchestrator edgeOrchestrator;
     @Autowired private services.EdgeCandidateService edgeCandidateService;
@@ -140,6 +143,10 @@ public class HomeServlet {
                 request.setAttribute("commentaryEnabled", false);
                 request.setAttribute("latestCommentary", null);
             }
+
+            // Has the pool been won? (sole champion or split pot) — drives the Home banner.
+            // compute() never throws; a NONE outcome simply shows no banner.
+            request.setAttribute("poolOutcome", poolOutcomeService.compute(seasonInt));
 
             // ✅ Get all weeks picks data (now has fresh game statuses)
             Map<Integer, Map<String, List<Map<String, Object>>>> allWeeksData =

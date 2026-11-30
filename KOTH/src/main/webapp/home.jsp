@@ -255,6 +255,29 @@ private int getRemainingPicks(String user, Map<String, Integer> initialPicks, Ma
 	    background-color: red;
 	}
 	
+	/* Champion banner — shown once the pool has been won */
+	.champion-banner {
+	    background: linear-gradient(135deg, #3a2c00 0%, #1a1400 100%);
+	    border: 1px solid #d4af37;
+	    border-radius: 6px;
+	    box-shadow: 0 0 12px rgba(212, 175, 55, 0.5);
+	    color: #fff;
+	    margin: 10px 10px 0 15px;
+	    max-width: 560px;
+	    padding: 12px 16px;
+	}
+	.champion-title {
+	    color: #d4af37;
+	    font-size: 0.85rem;
+	    font-weight: 700;
+	    letter-spacing: 0.5px;
+	    text-transform: uppercase;
+	}
+	.champion-title i { margin-right: 6px; }
+	.champion-names { font-size: 1.35rem; font-weight: 700; line-height: 1.25; margin: 4px 0; }
+	.champion-detail { color: #e6dcc0; font-size: 0.9rem; }
+	.champion-detail strong { color: #fff; }
+
 	/* Info box styles */
 	.info-box-wrapper {
 	    display: flex;
@@ -590,6 +613,29 @@ private int getRemainingPicks(String user, Map<String, Integer> initialPicks, Ma
            <jsp:param name="pageTitle" value="Home" />
        </jsp:include>
        
+       <%-- Pool won: sole champion (only pick left standing) or split pot (every
+            remaining player lost their final pick the same week). --%>
+       <%
+       model.PoolOutcome poolOutcome = (model.PoolOutcome) request.getAttribute("poolOutcome");
+       if (poolOutcome != null && poolOutcome.isDecided()) {
+       %>
+       <div class="champion-banner">
+           <div class="champion-title"><i class="fas fa-trophy"></i>
+               <%= poolOutcome.isSole() ? "KOTH " + currentSeason + " Champion" : "KOTH " + currentSeason + " &mdash; Pot Split" %>
+           </div>
+           <% if (poolOutcome.isSole()) { %>
+               <div class="champion-names"><%= org.springframework.web.util.HtmlUtils.htmlEscape(poolOutcome.getWinnerFullNames()) %></div>
+               <div class="champion-detail">Held the only pick left standing after Week <%= poolOutcome.getDecidedWeek() %>
+                   and wins the <strong><%= poolOutcome.getPotDisplay() %></strong> pot.</div>
+           <% } else { %>
+               <div class="champion-names"><%= org.springframework.web.util.HtmlUtils.htmlEscape(poolOutcome.getWinnerFullNames()) %></div>
+               <div class="champion-detail">Every remaining player lost their final pick in Week <%= poolOutcome.getDecidedWeek() %>,
+                   so they split the <strong><%= poolOutcome.getPotDisplay() %></strong> pot equally:
+                   <strong><%= poolOutcome.getShareDisplay() %></strong> each.</div>
+           <% } %>
+       </div>
+       <% } %>
+
        <!-- Info Box Section -->
        <div class="info-box-wrapper">
            <div class="info-box">
